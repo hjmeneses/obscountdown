@@ -1,12 +1,22 @@
+// Conexión a obs-websocket para los botones del dock.
+// La dirección y la contraseña NO van en el código: se guardan en localStorage desde
+// el diálogo de ajustes del dock (botón ⚙). Claves: obs.url, obs.pass.
 const obs = new OBSWebSocket();
 
-const IsConnected = () => !!(obs.socket && obs.socket.readyState === 1);
+const OBS_DEFAULT_URL = 'ws://127.0.0.1:4455';
+const obsSettings = () => ({
+    url: localStorage.getItem('obs.url') || OBS_DEFAULT_URL,
+    pass: localStorage.getItem('obs.pass') || undefined,
+});
+
+const IsConnected = () => obs.identified;
 
 const HandleError = (message, err) => {
     console.error(`${message}:`, err?.code || 'N/A', err?.message || 'No additional error details');
 };
 
 const PerformOBSCall = async (method, params, successMessage) => {
+    if (!IsConnected()) await connectOBS();
     if (!IsConnected()) {
         return HandleError(`Cannot perform OBS Call ${method}. OBS WebSocket is not connected.`);
     }
@@ -40,31 +50,21 @@ const SetURLBrowserSource = async (inputName, url) => {
 };
 
 const connectOBS = async () => {
-    if (IsConnected()) {
-        console.log('Already connected to OBS');
-        return;
-    }
+    if (IsConnected()) return;
+    const { url, pass } = obsSettings();
     try {
-        const { obsWebSocketVersion, negotiatedRpcVersion } = await obs.connect(
-            'wss://localhost4466',
-            'h4cBbaWgqURlvXKO',
-            { rpcVersion: 1 }
-        );
+        const { obsWebSocketVersion, negotiatedRpcVersion } = await obs.connect(url, pass, { rpcVersion: 1 });
         console.log(`Connected to OBS WebSocket version ${obsWebSocketVersion} (RPC ${negotiatedRpcVersion})`);
     } catch (err) {
         HandleError('Failed to connect to OBS', err);
     }
+    document.dispatchEvent(new CustomEvent('obs-connection', { detail: IsConnected() }));
 };
 
 const disconnectOBS = async () => {
-    if (IsConnected()) {
-        await obs.disconnect();
-        console.log('Disconnected from OBS');
-    } else {
-        console.log('No active OBS WebSocket connection to disconnect.');
-    }
+    if (obs.socket) await obs.disconnect();
 };
 
-window.onload = () => {
-    connectOBS();
-};
+obs.on('ConnectionClosed', () => document.dispatchEvent(new CustomEvent('obs-connection', { detail: false })));
+
+window.addEventListener('load', () => connectOBS());

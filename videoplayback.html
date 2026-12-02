@@ -1,0 +1,47 @@
+<!doctype html public "-//w3c//dtd html 3.2//en">
+<html>
+<head>
+<title>Youtube video</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/normalize/5.0.0/normalize.min.css">
+</head>
+<body bgcolor="#ffffff" text="#000000" link="#0000ff" vlink="#800080" alink="#ff0000">
+
+<script type="text/javascript">
+    // Obtener la URL actual
+    let url = window.location.href;
+
+    // Crear un objeto URL
+    let urlObj = new URL(url);
+
+    // Obtener parámetros de búsqueda
+    let params = new URLSearchParams(urlObj.search);
+
+    // Variable para almacenar el ID del video
+    let videoid = params.get('videoid'); // Asegúrate de que 'videoid' es el nombre del parámetro en tu URL
+
+    // Si videoid no está definido o es nulo, establecer un valor predeterminado o manejar el error
+    if (!videoid) {
+        console.error('Video ID missing');
+        // Aquí puedes establecer un ID predeterminado o manejar el error como prefieras
+    }
+</script>
+
+<iframe id="myIframe" width="100%" height="100%" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture, controls" allowfullscreen></iframe>
+
+<script>
+    // Si videoid está definido, construir la URL y asignarla al iframe
+    if (videoid) {
+        // Variable con la URL que quieres en el iframe
+        let miUrl = "https://www.youtube-nocookie.com/embed/" + videoid + "?autoplay=1&enable_js=1&vq=hd1080&modestbranding=1&showinfo=0&rel=0&color=black";
+
+        // Seleccionar el iframe por ID
+        let iframe = document.getElementById("myIframe");
+
+        // Asignar la URL al src del iframe
+        iframe.src = miUrl;
+    }
+</script>
+
+</body>
+</html>
+

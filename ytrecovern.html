@@ -1,51 +1,43 @@
-<html>
+<!DOCTYPE html>
+<html lang="es">
 <head>
-  <link rel="stylesheet" type="text/css" href="stylesheet.css" media="screen">
-  <script type="text/javascript">
-    async function checkLiveStream(channelId, apiKey) {
-      const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&channelId=${channelId}&eventType=live&type=video&key=${apiKey}`;
-      try {
-        const response = await fetch(url);
-        const data = await response.json();
-        // Verifica si existen elementos y devuelve el videoId
-        return (data.items && data.items.length > 0) ? data.items[0].id.videoId : null;
-      } catch (error) {
-        console.error("Error en la verificación de transmisión en vivo:", error);
-        throw error;
-      }
-    }
-  </script>
+  <meta charset="utf-8">
   <title>YouTube Live Chat Checker</title>
+  <!--
+    Fuente de navegador para OBS: muestra un aviso mientras no transmites y, en cuanto
+    empiezas a transmitir, busca tu video en vivo y carga su chat.
+
+    Parámetros de la URL:
+      key        clave de la YouTube Data API v3 (obligatoria; restríngela a este sitio)
+      channelId  canal a vigilar (por defecto el de siempre)
+      text       texto del aviso; "|" = salto de línea
+      poll       segundos entre búsquedas mientras OBS transmite (por defecto 15)
+      idle       segundos entre búsquedas fuera de OBS (por defecto 120)
+      status=0   oculta la línea de estado de abajo
+
+    Dentro de OBS no consulta YouTube mientras no transmites: espera el aviso
+    obsStreamingStarted. Cada búsqueda cuesta 2 unidades de cuota (playlistItems + videos).
+  -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/normalize/5.0.0/normalize.min.css">
-  <!-- Corregida la comilla faltante en Font Awesome -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">
   <style>
     @import url('https://fonts.cdnfonts.com/css/twenty-seven');
     body {
       overflow: hidden;
-      background-color: rgba(0,0,0,0);
+      background-color: rgba(0, 0, 0, 0);
     }
-    h1 {
-      color: white;
-      text-align: center;
-    }
-    #logo-icon-container {
-      top: 50%;
-    }
+    #placeholder[hidden] { display: none; }
     div.unavail {
       width: 100%;
       max-width: 100%;
       font-family: 'TWENTY-SEVEN', sans-serif;
       font-size: 44px;
       text-decoration: none;
-      text-align: center; 
+      text-align: center;
+      white-space: pre-line;
     }
     div.ex1 {
       color: #ffffff;
-      max-width: 100%;
-      width: 100%;
       margin: auto;
-      text-align: center;  
       position: absolute;
       z-index: -2;
       top: 50%;
@@ -58,77 +50,152 @@
         0 0 4px #bfefff,
         0 0 6px #9fc9f7,
         0 0 8px #76b1f3,
-        0 0 10px #4f9bf0, 
+        0 0 10px #4f9bf0,
         0 0 20px #1271da,
         0 0 30px #1065c2,
         0 0 40px #0e59ab;
     }
     div.ex2 {
       color: #00c0fd;
-      max-width: 100%;
-      width: 100%;
       margin: auto;
-      text-align: center;  
       position: absolute;
       z-index: -1;
       top: 50%;
       transform: translateY(-50%);
     }
+    #status {
+      color: white;
+      text-align: center;
+      position: fixed;
+      bottom: 20px;
+      width: 100%;
+      font-family: sans-serif;
+      font-size: 14px;
+    }
+    #status.error { color: #ff6b6b; }
   </style>
 </head>
 <body>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.4/jquery.min.js"></script>
-  <div id="error-message" style="display: none; color: red; text-align: center; position: fixed; top: 20px; width: 100%;"></div>
-  <div id="content"></div>
-  <script type="text/javascript">
-    // Extraer channelId de la URL o usar un valor por defecto
-    const urlParams = new URLSearchParams(window.location.search);
-    const channelId = urlParams.get('channelId') || 'UCN6G4inO6lIGUowpz2_czyA';
-    // Configurar la API Key (ajustar según se requiera)
-    const apiKey = 'TU_API_KEY_AQUI'; 
+  <div id="placeholder" hidden>
+    <div class="unavail ex1"></div>
+    <div class="unavail ex2"></div>
+  </div>
+  <div id="status"></div>
 
-    const errorEl = document.getElementById('error-message');
+  <script>
+    const params = new URLSearchParams(location.search);
+    const channelId = params.get('channelId') || 'UCN6G4inO6lIGUowpz2_czyA';
+    const apiKey = params.get('key') || '';
+    const text = (params.get('text') || 'No hay|transmisiones|en vivo').split('|').join('\n');
+    const pollMs = Math.max(5, Number(params.get('poll')) || 15) * 1000;
+    const idleMs = Math.max(30, Number(params.get('idle')) || 120) * 1000;
+    const showStatus = params.get('status') !== '0';
+    // Si la búsqueda barata no la encuentra tras este número de intentos, se hace una sola
+    // búsqueda completa (search.list, 100 unidades) por si el video tarda en aparecer.
+    const SEARCH_FALLBACK_AFTER = 8;
 
-    // Crear un contador visible en pantalla
-    const countdownEl = document.createElement("div");
-    countdownEl.id = "countdown";
-    countdownEl.style.cssText = "color: white; text-align: center; position: fixed; bottom: 20px; width: 100%;";
-    document.body.appendChild(countdownEl);
+    const statusEl = document.getElementById('status');
+    const placeholderEl = document.getElementById('placeholder');
+    for (const el of placeholderEl.children) el.textContent = text;
 
-    checkLiveStream(channelId, apiKey)
-      .then(videoId => {
-        if (videoId) {
-          // Redirigir al chat en vivo si se detecta transmisión
-          window.location.replace(`https://www.youtube.com/live_chat?dark_theme=1&is_popout=1&v=${videoId}`);
-        } else {
-          // Mostrar mensaje de chat deshabilitado
-          const div1 = document.createElement("div");
-          div1.className = "unavail ex1";
-          div1.innerHTML = "El chat está<br>deshabilitado<br>para ésta<br>transmisión<br>en vivo.";
-          
-          const div2 = document.createElement("div");
-          div2.className = "unavail ex2";
-          div2.innerHTML = "El chat está<br>deshabilitado<br>para ésta<br>transmisión<br>en vivo.";
-          
-          document.body.append(div1, div2);
+    function setStatus(message, isError = false) {
+      statusEl.textContent = showStatus || isError ? message : '';
+      statusEl.classList.toggle('error', isError);
+    }
 
-          // Iniciar cuenta regresiva de 100 segundos para recargar la página
-          let seconds = 100;
-          const timer = setInterval(() => {
-            countdownEl.textContent = `Actualizando en ${seconds} segundos...`;
-            if(seconds-- <= 0) {
-              clearInterval(timer);
-              location.reload(true);
-            }
-          }, 1000);
+    function showPlaceholder(message) {
+      placeholderEl.hidden = false;
+      setStatus(message);
+    }
+
+    async function api(method, query) {
+      const url = `https://www.googleapis.com/youtube/v3/${method}?` + new URLSearchParams({ ...query, key: apiKey });
+      const response = await fetch(url);
+      const data = await response.json();
+      if (data.error) throw new Error(data.error.message || `HTTP ${response.status}`);
+      return data;
+    }
+
+    // 2 unidades: los últimos videos de la lista de subidas del canal y su estado en vivo.
+    async function findLiveCheap() {
+      const uploads = 'UU' + channelId.slice(2);
+      const list = await api('playlistItems', { part: 'contentDetails', playlistId: uploads, maxResults: 10 });
+      const ids = (list.items || []).map((item) => item.contentDetails.videoId);
+      if (!ids.length) return null;
+      const videos = await api('videos', { part: 'snippet', id: ids.join(',') });
+      const live = (videos.items || []).find((v) => v.snippet.liveBroadcastContent === 'live');
+      return live ? live.id : null;
+    }
+
+    // 100 unidades: solo como respaldo, una vez por transmisión.
+    async function findLiveSearch() {
+      const data = await api('search', { part: 'id', channelId, eventType: 'live', type: 'video', maxResults: 1 });
+      return data.items && data.items.length ? data.items[0].id.videoId : null;
+    }
+
+    let timer = null;
+    let attempts = 0;
+    let searchedOnce = false;
+    let looking = false;
+
+    function stopLooking() {
+      clearTimeout(timer);
+      timer = null;
+      looking = false;
+    }
+
+    function startLooking(intervalMs, reason) {
+      stopLooking();
+      looking = true;
+      attempts = 0;
+      searchedOnce = false;
+      setStatus(reason);
+      const tick = async () => {
+        if (!looking) return;
+        attempts++;
+        try {
+          let videoId = await findLiveCheap();
+          if (!videoId && !searchedOnce && attempts >= SEARCH_FALLBACK_AFTER) {
+            searchedOnce = true;
+            videoId = await findLiveSearch();
+          }
+          if (!looking) return;
+          if (videoId) {
+            stopLooking();
+            setStatus('Cargando el chat…');
+            location.replace(`https://www.youtube.com/live_chat?dark_theme=1&is_popout=1&v=${encodeURIComponent(videoId)}`);
+            return;
+          }
+          setStatus(`Buscando la transmisión en vivo… (intento ${attempts})`);
+        } catch (error) {
+          console.error('Error al buscar la transmisión:', error);
+          setStatus(`Error de YouTube: ${error.message}`, true);
         }
-      })
-      .catch(error => {
-        console.error("Error al verificar la transmisión:", error);
-        errorEl.textContent = "Error al verificar el estado de la transmisión. Intentando de nuevo...";
-        errorEl.style.display = "block";
-        setTimeout(() => location.reload(true), 10000);
-      });
+        if (looking) timer = setTimeout(tick, intervalMs);
+      };
+      tick();
+    }
+
+    showPlaceholder('Esperando transmisión');
+
+    if (!apiKey) {
+      setStatus('Falta la clave: agrega ?key=… a la URL de la fuente', true);
+    } else if (window.obsstudio) {
+      // Dentro de OBS: solo se busca mientras OBS transmite.
+      window.addEventListener('obsStreamingStarted', () => startLooking(pollMs, 'Transmisión iniciada, buscando el chat…'));
+      window.addEventListener('obsStreamingStopped', () => { stopLooking(); showPlaceholder('Esperando transmisión'); });
+      try {
+        window.obsstudio.getStatus((status) => {
+          if (status && status.streaming) startLooking(pollMs, 'Transmitiendo, buscando el chat…');
+        });
+      } catch (error) {
+        // Sin permiso de lectura del estado de OBS: se espera al aviso de inicio.
+        console.warn('obsstudio.getStatus no disponible:', error);
+      }
+    } else {
+      // En un navegador normal no hay avisos de OBS: se revisa cada `idle` segundos.
+      startLooking(idleMs, 'Fuera de OBS: revisando periódicamente…');
+    }
   </script>
 </body>
 </html>

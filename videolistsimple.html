@@ -12,7 +12,7 @@
 	<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.2/css/all.min.css" integrity="sha512-HK5fgLBL+xu6dm/Ii3z4xhlSUyZgTT9tuc/hSrtw6uzJOvgRr2a9jyxxT1ely+B+xFAmJKVSTbpM/CuL7qxO8w==" crossorigin="anonymous" />
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/clipboard.js/2.0.6/clipboard.min.js"></script>
 	<script src="https://cdnjs.cloudflare.com/ajax/libs/tooltipster/4.2.8/js/tooltipster.bundle.min.js" integrity="sha512-ZKNW/Nk1v5trnyKMNuZ6kjL5aCM0kUATbpnWJLPSHFk/5FxnvF9XmpmjGbag6BEgmXiz7rL6o6uJF6InthyTSg==" crossorigin="anonymous"></script>
-	<script src="https://cdn.jsdelivr.net/npm/obs-websocket-js"></script>
+	<script src="https://cdn.jsdelivr.net/npm/obs-websocket-js@5.0.6/dist/obs-ws.global.min.js"></script>
 	<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/tooltipster/4.2.8/css/tooltipster.bundle.min.css" integrity="sha512-RwhQzi0EhwZ9hHs18SqM7ICqW/MH/B17PouhdCuzaUQYEdx2S4WPgkhLeZPvGr2Kb1FIm4gaIbMJGwZtxDCLQA==" crossorigin="anonymous" />
 	<link href="https://fonts.googleapis.com/css?family=Material+Icons|Material+Icons+Outlined|Material+Icons+Two+Tone|Material+Icons+Round|Material+Icons+Sharp" rel="stylesheet">
 	<link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
@@ -23,8 +23,6 @@
         });
     </script>
 
-<script type="module"> import obs-websocket-js from https://cdn.jsdelivr.net/npm/obs-websocket-js@5.0.6/+esm </script>
-	  
 	<style> 
 	img {
 		margin-top: 10px;
@@ -192,7 +190,58 @@
 	  padding-bottom: 32px;
 	  color: rgba(255,255,255,0.6);
 	}
-	
+
+	#video-list .description a { min-height: 0; padding-top: 0; }
+
+	#settings-open {
+	  position: fixed;
+	  top: 6px;
+	  right: 6px;
+	  z-index: 1000;
+	  width: 28px;
+	  height: 28px;
+	  padding: 0;
+	  border-radius: 50%;
+	  border: 1px solid rgba(255,255,255,0.2);
+	  background-color: rgba(30,30,30,0.6);
+	  backdrop-filter: blur(10px);
+	  color: #ccc;
+	  cursor: pointer;
+	}
+	#settings-open.offline { border-color: #c33; color: #f88; }
+
+	#notice {
+	  margin: 10px;
+	  padding: 10px;
+	  color: #fff;
+	  font-size: 12px;
+	  text-align: center;
+	}
+	#notice:empty { display: none; }
+
+	#settings {
+	  color: #eee;
+	  background-color: rgba(30,30,30,0.95);
+	  border: 1px solid rgba(255,255,255,0.15);
+	  border-radius: 10px;
+	  font-size: 12px;
+	  width: min(320px, 90vw);
+	}
+	#settings::backdrop { background: rgba(0,0,0,0.5); }
+	#settings label { display: block; margin: 8px 0 2px; }
+	#settings input {
+	  box-sizing: border-box;
+	  width: 100%;
+	  padding: 4px;
+	  color: #eee;
+	  background: #222;
+	  border: 1px solid #555;
+	  border-radius: 4px;
+	}
+	#settings small { color: #999; }
+	#settings menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; margin: 12px 0 0; }
+	#settings button { padding: 4px 12px; cursor: pointer; }
+
 	</style>
   <script src="my_new_script.js"></script>
   </head>
@@ -200,83 +249,191 @@
   <body>
   <div class="container" style="color: white;">
   </div>
-<script>
-new ClipboardJS('.btn');
-</script>
 
+<button id="settings-open" type="button" command="show-modal" commandfor="settings" title="Ajustes" aria-label="Ajustes">&#9881;</button>
+<div id="notice"></div>
 <div id="video-list"></div>
 
+<dialog id="settings" closedby="any">
+  <form method="dialog" id="settings-form">
+    <strong>Ajustes del dock</strong>
+    <label for="set-key">Clave de YouTube Data API</label>
+    <input id="set-key" type="password" autocomplete="off" spellcheck="false">
+    <small>Solo se guarda en este navegador (localStorage).</small>
+    <label for="set-obs-url">obs-websocket</label>
+    <input id="set-obs-url" type="text" placeholder="ws://127.0.0.1:4455" spellcheck="false">
+    <label for="set-obs-pass">Contraseña de obs-websocket</label>
+    <input id="set-obs-pass" type="password" autocomplete="off">
+    <menu>
+      <button type="button" command="close" commandfor="settings">Cancelar</button>
+      <button type="submit" value="save">Guardar</button>
+    </menu>
+  </form>
+</dialog>
 
 <script>
-    // Coloca aquí la URL que contiene el archivo de texto con los enlaces a los videos
-    const URL = 'https://files.catbox.moe/17t417.txt';
+    // Archivo de texto con los enlaces a los videos (uno por línea).
+    const LIST_URL = 'https://files.catbox.moe/17t417.txt';
+    // Las páginas del reproductor viven junto a este dock (GitHub Pages o Wnmp).
+    const PLAYER_URL = new URL('videoplayback.html', location.href).href;
+    const EMPTY_URL = new URL('emptyyt.html', location.href).href;
 
-    // Hacer una llamada para obtener el contenido del archivo de texto
-    fetch(URL)
-      .then(response => response.text())
-      .then(data => {
-        // Separar el contenido del archivo de texto en líneas y filtrar aquellas que contengan enlaces a videos de YouTube
-        const videoLinks = data.split('\n').filter(line => line.includes('youtube.com'));
+    const notice = document.getElementById('notice');
+    const settings = document.getElementById('settings');
+    const settingsOpen = document.getElementById('settings-open');
+    const fields = {
+      'yt.key': document.getElementById('set-key'),
+      'obs.url': document.getElementById('set-obs-url'),
+      'obs.pass': document.getElementById('set-obs-pass'),
+    };
 
-        // Crear los elementos HTML para mostrar la lista de enlaces a videos
-        const videoListContainer = document.querySelector('#video-list');
-        videoLinks.forEach(link => {
-          const videoID = link.split('v=')[1];
-          const videoAPIURL = `https://www.googleapis.com/youtube/v3/videos?id=${videoID}&part=snippet&key=AIzaSyCJ4jPQ_03h4kfVezieC0VpoQdUlrPky8c`;
-		  var a = 0;
-          fetch(videoAPIURL)
-            .then(response => response.json())
-            .then(data => {
-              const videoInfo = data.items[0].snippet;
-              const videoContainer = document.createElement('div');
-			  videoContainer.classList.add("glass-panel");
-              //videoContainer.style.display = 'flex';
-              videoContainer.style.alignItems = 'center';
-              const thumbnail = document.createElement('img');
-              thumbnail.src = videoInfo.thumbnails.medium.url;
-              thumbnail.style.width = '320px';
-              //thumbnail.style.height = '90px';
-              videoContainer.appendChild(thumbnail);
-              const videoInfoContainer = document.createElement('div');
-              videoInfoContainer.style.marginLeft = '10px';
-			  videoInfoContainer.style.marginRight = '10px';
-			  videoInfoContainer.style.marginTop = '10px';
-			  videoInfoContainer.style.marginBottom = '10px';
-              const videoLink = document.createElement('a');
-              videoLink.href = link;
-			  console.log(videoLink.href);
-              videoLink.textContent = videoInfo.title;
-              videoLink.style.fontSize = '12px';
-              videoLink.style.fontWeight = 'bold';
-			  var shorturl = "http://127.0.0.1/OBSassets/videoplayback.html?videoid=" + videoID;
-			  console.log("shortu : " + shorturl + " this is the short");
-			  videoInfo.description = videoInfo.description.replace(/(https?:\/\/[^\s]+)/g, '<a href="$1">$1</a>')
-														 .replace(/\n/g, '<br>');
-			  videoInfo.description += "<br><br><a class=\"tooltip btn\" title=\"Open in OBS source\" id=\"unobtrusive" + a + "\" style=\"font-size:11px;font-weight: 600;\" href=\"javascript:SetURLBrowserSource('Navigator','" + shorturl + "\');\">" + videoLink.href +"</a>&nbsp;";
-			  videoInfo.description += "<span class=\"material-icons btn tooltip\" style=\"font-size:11px; font-weight: 800;\" data-clipboard-text=\"" + videoLink.href + "\" role=\"img text\" aria-label=\"copy url\" alt=\"Copy url\" title=\"Copy url\">content_copy</span>&nbsp;";
-			  videoInfo.description += "<a href=\"execme.php?url=" + videoLink.href + "\" style=\"font-size:11px; font-weight: 800;\" class=\"tooltip btn\" target=\"execute\" title=\"Open in Chrome\"><span class=\"material-icons btn\" style=\"font-size:11px; font-weight: 800;\" >launch</span></a>";
-			  console.log("desc" + videoInfo.description);
-              const description = document.createElement('div');
-              description.innerHTML = videoInfo.description;
-              description.style.marginTop = '10px';
-			  description.style.fontSize = '11px';
-              videoInfoContainer.appendChild(videoLink);
-              videoInfoContainer.appendChild(description);
-              videoContainer.appendChild(videoInfoContainer);
-              videoListContainer.appendChild(videoContainer);
-            })
-            .catch(error => console.error(error));
-			a++;
-        });
-      })
-      .catch(error => console.error(error));
+    settings.addEventListener('beforetoggle', (event) => {
+      if (event.newState !== 'open') return;
+      for (const [name, input] of Object.entries(fields)) input.value = localStorage.getItem(name) || '';
+    });
+    settings.addEventListener('close', async () => {
+      if (settings.returnValue !== 'save') return;
+      settings.returnValue = '';
+      for (const [name, input] of Object.entries(fields)) {
+        const value = input.value.trim();
+        if (value) localStorage.setItem(name, value); else localStorage.removeItem(name);
+      }
+      await disconnectOBS();
+      await connectOBS();
+      loadVideos();
+    });
+    document.addEventListener('obs-connection', (event) => {
+      settingsOpen.classList.toggle('offline', !event.detail);
+      settingsOpen.title = event.detail ? 'Ajustes (OBS conectado)' : 'Ajustes (OBS sin conectar)';
+    });
+
+    function videoIdOf(line) {
+      try {
+        const url = new URL(line.trim());
+        return url.searchParams.get('v') || (url.hostname === 'youtu.be' ? url.pathname.slice(1) : null);
+      } catch {
+        return null;
+      }
+    }
+
+    // Texto de la descripción con sus enlaces clicables, sin interpretar HTML.
+    function describe(text) {
+      const container = document.createElement('div');
+      container.className = 'description';
+      container.style.marginTop = '10px';
+      container.style.fontSize = '11px';
+      container.style.whiteSpace = 'pre-line';
+      for (const [i, part] of text.split(/(https?:\/\/\S+)/).entries()) {
+        if (i % 2) {
+          const a = document.createElement('a');
+          a.href = part;
+          a.textContent = part;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          container.append(a);
+        } else {
+          container.append(part);
+        }
+      }
+      return container;
+    }
+
+    function card(link, videoID, info) {
+      const panel = document.createElement('div');
+      panel.className = 'glass-panel';
+
+      const thumbnail = document.createElement('img');
+      thumbnail.src = info.thumbnails.medium.url;
+      thumbnail.style.width = '320px';
+      thumbnail.alt = '';
+
+      const body = document.createElement('div');
+      body.style.margin = '10px';
+
+      const title = document.createElement('a');
+      title.href = link;
+      title.textContent = info.title;
+      title.target = '_blank';
+      title.rel = 'noopener';
+      title.style.fontSize = '12px';
+      title.style.fontWeight = 'bold';
+
+      const description = describe(info.description);
+
+      const actions = document.createElement('div');
+      actions.style.marginTop = '10px';
+      const play = document.createElement('a');
+      play.className = 'tooltip btn';
+      play.title = 'Open in OBS source';
+      play.href = '#';
+      play.textContent = link;
+      play.style.fontSize = '11px';
+      play.style.fontWeight = '600';
+      play.addEventListener('click', (event) => {
+        event.preventDefault();
+        SetURLBrowserSource('Navigator', `${PLAYER_URL}?videoid=${encodeURIComponent(videoID)}`);
+      });
+      const copy = document.createElement('span');
+      copy.className = 'material-icons btn tooltip';
+      copy.style.fontSize = '11px';
+      copy.style.fontWeight = '800';
+      copy.dataset.clipboardText = link;
+      copy.role = 'button';
+      copy.ariaLabel = 'Copy url';
+      copy.title = 'Copy url';
+      copy.textContent = 'content_copy';
+      actions.append(play, '\u00a0', copy);
+
+      body.append(title, description, actions);
+      panel.append(thumbnail, body);
+      return panel;
+    }
+
+    async function loadVideos() {
+      const list = document.getElementById('video-list');
+      const key = localStorage.getItem('yt.key');
+      if (!key) {
+        list.replaceChildren();
+        notice.textContent = 'Falta la clave de YouTube: ábrela en ⚙ (arriba a la derecha).';
+        return;
+      }
+      notice.textContent = 'Cargando…';
+      try {
+        const text = await (await fetch(LIST_URL)).text();
+        const entries = text.split('\n')
+          .filter((line) => line.includes('youtube.com') || line.includes('youtu.be'))
+          .map((line) => ({ link: line.trim(), id: videoIdOf(line) }))
+          .filter((entry) => entry.id);
+
+        // videos.list acepta hasta 50 ids por llamada (1 unidad de cuota cada una).
+        const info = new Map();
+        for (let i = 0; i < entries.length; i += 50) {
+          const ids = entries.slice(i, i + 50).map((entry) => entry.id).join(',');
+          const query = new URLSearchParams({ part: 'snippet', id: ids, key });
+          const data = await (await fetch(`https://www.googleapis.com/youtube/v3/videos?${query}`)).json();
+          if (data.error) throw new Error(data.error.message);
+          for (const item of data.items || []) info.set(item.id, item.snippet);
+        }
+
+        const cards = entries.filter((entry) => info.has(entry.id))
+          .map((entry) => card(entry.link, entry.id, info.get(entry.id)));
+        list.replaceChildren(...cards);
+        $(list).find('.tooltip').tooltipster();
+        const missing = entries.length - cards.length;
+        notice.textContent = missing ? `${missing} video(s) ya no están disponibles.` : '';
+      } catch (error) {
+        console.error(error);
+        notice.textContent = `Error: ${error.message}`;
+      }
+    }
+
+    new ClipboardJS('.btn');
+    loadVideos();
   </script>
 
-<div style="height: 190px; ">
-<iframe src="empty.html" name="execute" title="execute" width="1" height="1" style="border:none;"></iframe>
-</div>
+<div style="height: 190px; "></div>
 <button class="glass-button button1" onClick="window.location.reload(true);">Refresh Dock</button>
-<button class="glass-button button2" onClick="javascript:SetURLBrowserSource('Navigator', 'http://127.0.0.1/OBSassets/emptyyt.html', true);;">Reset Video</button>
+<button class="glass-button button2" onClick="SetURLBrowserSource('Navigator', EMPTY_URL);">Reset Video</button>
 <button class="glass-button button3" onClick="javascript:EnableFilter('Navigator', 'Distort', true);">Distort on</button>
 <button class="glass-button button4" onClick="javascript:EnableFilter('Navigator','Distort',false);">Distort off</button>
 <button class="glass-button button5" onClick="javascript:EnableFilter('Navigator','Pixelize',true);">Pixelize on</button>
