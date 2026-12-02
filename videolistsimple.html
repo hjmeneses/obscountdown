@@ -148,7 +148,7 @@
 	  //background: url(https://files.catbox.moe/5za0kd.jpg) no-repeat center center fixed;
 	  //background: url(https://files.catbox.moe/fh8puu.jpg) no-repeat center center fixed;
 	  //background: url(https://files.catbox.moe/6hrwin.png) no-repeat center center fixed;
-	  background: url(https://files.catbox.moe/zdotvs.png) no-repeat center center fixed;
+	  background: linear-gradient(135deg, #1b2735, #090a0f) no-repeat center center fixed;
 	  -webkit-background-size: cover;
 	  -moz-background-size: cover;
 	  -o-background-size: cover;
@@ -272,8 +272,8 @@
 </dialog>
 
 <script>
-    // Archivo de texto con los enlaces a los videos (uno por línea).
-    const LIST_URL = 'https://files.catbox.moe/17t417.txt';
+    // Archivo de texto con los enlaces a los videos (uno por línea), junto a este dock.
+    const LIST_URL = new URL('videos.txt', location.href).href;
     // Las páginas del reproductor viven junto a este dock (GitHub Pages o Wnmp).
     const PLAYER_URL = new URL('videoplayback.html', location.href).href;
     const EMPTY_URL = new URL('emptyyt.html', location.href).href;
