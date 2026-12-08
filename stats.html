@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>YouTube Stats</title>
+  <!--
+    Fuente de navegador para OBS: suscriptores, likes o espectadores del canal, con la
+    YouTube Data API v3. Reemplaza a subs.php, likes.php y viewers2.php (que leían el
+    HTML de YouTube desde un servidor PHP local).
+
+    Parámetros de la URL:
+      show       subs | likes | viewers (obligatorio)
+      key        clave de la YouTube Data API v3 (obligatoria; restríngela a este sitio)
+      channelId  canal (por defecto el de siempre)
+      interval   segundos entre actualizaciones (por defecto 60 para subs, 30 para el resto; mínimo 10)
+      status=0   oculta la línea de estado ante errores
+
+    likes:   del directo en curso o, si no hay, del último video subido.
+    viewers: espectadores del directo en curso; sin directo muestra "Not available".
+
+    Cuota: cada actualización cuesta 1 unidad; buscar el directo o el último video cuesta 2
+    (playlistItems + videos) y se repite cada 5 minutos. Dentro de OBS no consulta nada
+    mientras la fuente no está en una escena activa.
+  -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/normalize/8.0.1/normalize.min.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Material+Icons+Outlined">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/odometer.js/0.4.8/themes/odometer-theme-default.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/odometer.js/0.4.8/odometer.min.js"></script>
+  <style>
+    @import url('https://fonts.cdnfonts.com/css/twenty-seven');
+    :root {
+      --glow: -1px -1px 4px #0106c650, -1px 0px 4px #0106c650, -1px 1px 4px #0106c650, 0px -1px 4px #0106c650,
+              0px 0px 4px #0106c650, 0px 1px 4px #0106c650, 1px -1px 4px #0106c650, 1px 0px 4px #0106c650,
+              1px 1px 4px #0106c650;
+    }
+    body { margin: 0; overflow: hidden; background-color: rgba(0, 0, 0, 0); }
+    .container { display: flex; align-items: flex-start; }
+    .icon {
+      width: 40px; margin-top: 4px; font-size: 22px; text-align: center;
+      color: #00ffff; text-shadow: var(--glow);
+    }
+    .value {
+      flex-grow: 1; font-family: 'TWENTY-SEVEN', sans-serif; font-size: 22px; letter-spacing: 5px;
+      color: #00ffff; text-shadow: var(--glow); white-space: nowrap;
+    }
+    .value .odometer { font-family: inherit; line-height: inherit; }
+    .value .odometer .odometer-digit, .value .odometer .odometer-value { font-family: inherit; }
+    .stale .value { opacity: .7; }
+    #status { position: fixed; left: 4px; bottom: 2px; font: 12px sans-serif; color: #ff8080; }
+  </style>
+</head>
+<body>
+  <div class="container" id="box">
+    <div class="icon material-icons-outlined" id="icon"></div>
+    <div class="value"><span id="num"></span><span id="suffix"></span></div>
+  </div>
+  <div id="status"></div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const show = (params.get('show') || '').toLowerCase();
+    const channelId = params.get('channelId') || 'UCN6G4inO6lIGUowpz2_czyA';
+    const apiKey = params.get('key') || '';
+    const showStatus = params.get('status') !== '0';
+    const MODES = {
+      subs:    { icon: 'people_alt', suffix: ' subscribers', interval: 60 },
+      likes:   { icon: 'thumb_up',   suffix: ' likes',       interval: 30 },
+      viewers: { icon: 'visibility', suffix: ' watching now', interval: 30 },
+    };
+    const mode = MODES[show];
+    const intervalMs = Math.max(10, Number(params.get('interval')) || (mode ? mode.interval : 30)) * 1000;
+    const FIND_EVERY_MS = 5 * 60 * 1000;
+
+    const boxEl = document.getElementById('box');
+    const numEl = document.getElementById('num');
+    const suffixEl = document.getElementById('suffix');
+    const statusEl = document.getElementById('status');
+    let odometer = null;
+    let shown = null;
+
+    function setStatus(message) { statusEl.textContent = showStatus ? message : ''; }
+
+    function showNumber(n) {
+      suffixEl.textContent = mode.suffix;
+      if (!odometer) {
+        numEl.textContent = '';
+        odometer = new Odometer({ el: numEl, value: n, format: '(,ddd)', theme: 'default' });
+      }
+      odometer.update(n);
+      shown = n;
+    }
+
+    function showText(text) {
+      odometer = null;
+      numEl.textContent = '';
+      suffixEl.textContent = text;
+      shown = null;
+    }
+
+    async function api(method, query) {
+      const url = `https://www.googleapis.com/youtube/v3/${method}?` + new URLSearchParams({ ...query, key: apiKey });
+      const response = await fetch(url);
+      const data = await response.json();
+      if (data.error) throw new Error(data.error.message || `HTTP ${response.status}`);
+      return data;
+    }
+
+    // 2 unidades: los últimos videos subidos y su estado; devuelve el directo o el más reciente.
+    let video = { id: null, live: false, at: 0 };
+    async function findVideo() {
+      const list = await api('playlistItems', { part: 'contentDetails', playlistId: 'UU' + channelId.slice(2), maxResults: 10 });
+      const ids = (list.items || []).map((item) => item.contentDetails.videoId);
+      if (!ids.length) return { id: null, live: false, at: Date.now() };
+      const videos = await api('videos', { part: 'snippet', id: ids.join(',') });
+      const items = videos.items || [];
+      const live = items.find((v) => v.snippet.liveBroadcastContent === 'live');
+      const latest = items.filter((v) => v.snippet.liveBroadcastContent === 'none')
+        .sort((a, b) => b.snippet.publishedAt.localeCompare(a.snippet.publishedAt))[0];
+      return { id: live ? live.id : latest ? latest.id : null, live: !!live, at: Date.now() };
+    }
+
+    async function refresh() {
+      if (show === 'subs') {
+        const data = await api('channels', { part: 'statistics', id: channelId });
+        const stats = data.items && data.items[0] && data.items[0].statistics;
+        if (!stats) throw new Error('canal no encontrado');
+        showNumber(Number(stats.subscriberCount));
+        return;
+      }
+      if (!video.id || Date.now() - video.at > FIND_EVERY_MS) video = await findVideo();
+      if (show === 'viewers' && !video.live) { showText('Not available'); return; }
+      if (!video.id) { showText('Not available'); return; }
+      const part = show === 'likes' ? 'statistics' : 'liveStreamingDetails';
+      const data = await api('videos', { part, id: video.id });
+      const item = data.items && data.items[0];
+      if (show === 'likes') {
+        showNumber(Number((item && item.statistics && item.statistics.likeCount) || 0));
+      } else {
+        const viewers = item && item.liveStreamingDetails && item.liveStreamingDetails.concurrentViewers;
+        if (viewers === undefined) { video.at = 0; showText('Not available'); return; } // terminó el directo
+        showNumber(Number(viewers));
+      }
+    }
+
+    let timer = null;
+    let running = false;
+    async function tick() {
+      if (!running) return;
+      try {
+        await refresh();
+        boxEl.classList.remove('stale');
+        setStatus('');
+      } catch (error) {
+        // se conserva la última cifra; se marca como vieja
+        console.error('YouTube:', error);
+        boxEl.classList.add('stale');
+        setStatus(`Error de YouTube: ${error.message}`);
+      }
+      if (running) timer = setTimeout(tick, intervalMs);
+    }
+    function start() { if (running) return; running = true; tick(); }
+    function stop() { running = false; clearTimeout(timer); timer = null; }
+
+    if (!mode) {
+      statusEl.textContent = 'Falta ?show=subs|likes|viewers en la URL';
+    } else if (!apiKey) {
+      document.getElementById('icon').textContent = mode.icon;
+      statusEl.textContent = 'Falta la clave: agrega &key=… a la URL de la fuente';
+    } else {
+      document.getElementById('icon').textContent = mode.icon;
+      if (show === 'viewers') showText('Not available');
+      if (window.obsstudio) {
+        // en OBS solo consulta mientras la fuente está en una escena activa (ahorra cuota)
+        window.addEventListener('obsSourceActiveChanged', (e) => (e.detail && e.detail.active ? start() : stop()));
+        start();
+      } else {
+        start();
+      }
+    }
+  </script>
+</body>
+</html>
