@@ -12,15 +12,17 @@
       show       subs | likes | viewers (obligatorio)
       key        clave de la YouTube Data API v3 (obligatoria; restríngela a este sitio)
       channelId  canal (por defecto el de siempre)
-      interval   segundos entre actualizaciones (por defecto 60 para subs, 30 para el resto; mínimo 10)
+      interval   segundos entre actualizaciones de likes/viewers (por defecto 60; mínimo 30)
       status=0   oculta la línea de estado ante errores
 
-    likes:   del directo en curso o, si no hay, del último video subido.
-    viewers: espectadores del directo en curso; sin directo muestra "Not available".
+    subs:    se consulta una sola vez al cargar (si falla, reintenta cada minuto).
+    likes, viewers: solo mientras OBS transmite (avisos obsStreamingStarted/Stopped), del
+             directo en curso. Sin transmisión muestran "Not available"; al terminar se
+             queda la última cifra.
 
-    Cuota: cada actualización cuesta 1 unidad; buscar el directo o el último video cuesta 2
-    (playlistItems + videos) y se repite cada 5 minutos. Dentro de OBS no consulta nada
-    mientras la fuente no está en una escena activa.
+    Cuota: subs 1 unidad por carga; likes/viewers 1 unidad por minuto mientras transmites,
+    más 2 (playlistItems + videos) por cada búsqueda del directo hasta encontrarlo.
+    Fuera de OBS (navegador normal) revisa cada `interval` si hay un directo.
   -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/normalize/8.0.1/normalize.min.css">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Material+Icons+Outlined">
@@ -62,20 +64,21 @@
     const apiKey = params.get('key') || '';
     const showStatus = params.get('status') !== '0';
     const MODES = {
-      subs:    { icon: 'people_alt', suffix: ' subscribers', interval: 60 },
-      likes:   { icon: 'thumb_up',   suffix: ' likes',       interval: 30 },
-      viewers: { icon: 'visibility', suffix: ' watching now', interval: 30 },
+      subs:    { icon: 'people_alt', suffix: ' subscribers' },
+      likes:   { icon: 'thumb_up',   suffix: ' likes' },
+      viewers: { icon: 'visibility', suffix: ' watching now' },
     };
     const mode = MODES[show];
-    const intervalMs = Math.max(10, Number(params.get('interval')) || (mode ? mode.interval : 30)) * 1000;
-    const FIND_EVERY_MS = 5 * 60 * 1000;
+    const intervalMs = Math.max(30, Number(params.get('interval')) || 60) * 1000;
+    // Si la búsqueda barata no encuentra el directo tras este número de intentos, se hace una
+    // sola búsqueda completa (search.list, 100 unidades) por si el video tarda en aparecer.
+    const SEARCH_FALLBACK_AFTER = 8;
 
     const boxEl = document.getElementById('box');
     const numEl = document.getElementById('num');
     const suffixEl = document.getElementById('suffix');
     const statusEl = document.getElementById('status');
     let odometer = null;
-    let shown = null;
 
     function setStatus(message) { statusEl.textContent = showStatus ? message : ''; }
 
@@ -86,14 +89,13 @@
         odometer = new Odometer({ el: numEl, value: n, format: '(,ddd)', theme: 'default' });
       }
       odometer.update(n);
-      shown = n;
+      boxEl.classList.remove('stale');
     }
 
     function showText(text) {
       odometer = null;
       numEl.textContent = '';
       suffixEl.textContent = text;
-      shown = null;
     }
 
     async function api(method, query) {
@@ -104,78 +106,111 @@
       return data;
     }
 
-    // 2 unidades: los últimos videos subidos y su estado; devuelve el directo o el más reciente.
-    let video = { id: null, live: false, at: 0 };
-    async function findVideo() {
+    // 2 unidades: los últimos videos subidos y cuál está en vivo.
+    async function findLiveCheap() {
       const list = await api('playlistItems', { part: 'contentDetails', playlistId: 'UU' + channelId.slice(2), maxResults: 10 });
       const ids = (list.items || []).map((item) => item.contentDetails.videoId);
-      if (!ids.length) return { id: null, live: false, at: Date.now() };
+      if (!ids.length) return null;
       const videos = await api('videos', { part: 'snippet', id: ids.join(',') });
-      const items = videos.items || [];
-      const live = items.find((v) => v.snippet.liveBroadcastContent === 'live');
-      const latest = items.filter((v) => v.snippet.liveBroadcastContent === 'none')
-        .sort((a, b) => b.snippet.publishedAt.localeCompare(a.snippet.publishedAt))[0];
-      return { id: live ? live.id : latest ? latest.id : null, live: !!live, at: Date.now() };
+      const live = (videos.items || []).find((v) => v.snippet.liveBroadcastContent === 'live');
+      return live ? live.id : null;
     }
 
-    async function refresh() {
-      if (show === 'subs') {
+    // 100 unidades: solo como respaldo, una vez por transmisión.
+    async function findLiveSearch() {
+      const data = await api('search', { part: 'id', channelId, eventType: 'live', type: 'video', maxResults: 1 });
+      return data.items && data.items.length ? data.items[0].id.videoId : null;
+    }
+
+    // --- subs: una sola consulta ---
+    async function loadSubs() {
+      try {
         const data = await api('channels', { part: 'statistics', id: channelId });
         const stats = data.items && data.items[0] && data.items[0].statistics;
         if (!stats) throw new Error('canal no encontrado');
         showNumber(Number(stats.subscriberCount));
-        return;
-      }
-      if (!video.id || Date.now() - video.at > FIND_EVERY_MS) video = await findVideo();
-      if (show === 'viewers' && !video.live) { showText('Not available'); return; }
-      if (!video.id) { showText('Not available'); return; }
-      const part = show === 'likes' ? 'statistics' : 'liveStreamingDetails';
-      const data = await api('videos', { part, id: video.id });
-      const item = data.items && data.items[0];
-      if (show === 'likes') {
-        showNumber(Number((item && item.statistics && item.statistics.likeCount) || 0));
-      } else {
-        const viewers = item && item.liveStreamingDetails && item.liveStreamingDetails.concurrentViewers;
-        if (viewers === undefined) { video.at = 0; showText('Not available'); return; } // terminó el directo
-        showNumber(Number(viewers));
+        setStatus('');
+      } catch (error) {
+        console.error('YouTube:', error);
+        setStatus(`Error de YouTube: ${error.message}`);
+        setTimeout(loadSubs, 60000);
       }
     }
 
+    // --- likes / viewers: solo durante la transmisión ---
     let timer = null;
     let running = false;
+    let videoId = null;
+    let attempts = 0;
+    let searchedOnce = false;
+
     async function tick() {
       if (!running) return;
       try {
-        await refresh();
-        boxEl.classList.remove('stale');
+        if (!videoId) {
+          attempts++;
+          videoId = await findLiveCheap();
+          if (!videoId && !searchedOnce && attempts >= SEARCH_FALLBACK_AFTER) {
+            searchedOnce = true;
+            videoId = await findLiveSearch();
+          }
+        }
+        if (videoId) {
+          const part = show === 'likes' ? 'statistics' : 'liveStreamingDetails';
+          const data = await api('videos', { part, id: videoId });
+          const item = data.items && data.items[0];
+          if (show === 'likes') {
+            showNumber(Number((item && item.statistics && item.statistics.likeCount) || 0));
+          } else {
+            const viewers = item && item.liveStreamingDetails && item.liveStreamingDetails.concurrentViewers;
+            if (viewers !== undefined) showNumber(Number(viewers));
+          }
+        }
         setStatus('');
       } catch (error) {
-        // se conserva la última cifra; se marca como vieja
         console.error('YouTube:', error);
         boxEl.classList.add('stale');
         setStatus(`Error de YouTube: ${error.message}`);
       }
       if (running) timer = setTimeout(tick, intervalMs);
     }
-    function start() { if (running) return; running = true; tick(); }
-    function stop() { running = false; clearTimeout(timer); timer = null; }
+
+    function start() {
+      if (running) return;
+      running = true; videoId = null; attempts = 0; searchedOnce = false;
+      tick();
+    }
+
+    // al terminar se queda la última cifra, marcada como vieja
+    function stop() {
+      running = false; clearTimeout(timer); timer = null;
+      if (odometer) boxEl.classList.add('stale');
+    }
 
     if (!mode) {
       statusEl.textContent = 'Falta ?show=subs|likes|viewers en la URL';
-    } else if (!apiKey) {
-      document.getElementById('icon').textContent = mode.icon;
-      statusEl.textContent = 'Falta la clave: agrega &key=… a la URL de la fuente';
     } else {
       document.getElementById('icon').textContent = mode.icon;
-      if (show === 'viewers') showText('Not available');
-      if (window.obsstudio) {
-        // en OBS solo consulta mientras la fuente está en una escena activa (ahorra cuota)
-        window.addEventListener('obsSourceActiveChanged', (e) => (e.detail && e.detail.active ? start() : stop()));
-        start();
+      if (!apiKey) {
+        statusEl.textContent = 'Falta la clave: agrega &key=… a la URL de la fuente';
+      } else if (show === 'subs') {
+        loadSubs();
       } else {
-        start();
+        showText('Not available');
+        if (window.obsstudio) {
+          window.addEventListener('obsStreamingStarted', start);
+          window.addEventListener('obsStreamingStopped', stop);
+          try {
+            window.obsstudio.getStatus((status) => { if (status && status.streaming) start(); });
+          } catch (error) {
+            // sin permiso para leer el estado de OBS: se espera al aviso de inicio
+            console.warn('obsstudio.getStatus no disponible:', error);
+          }
+        } else {
+          // navegador normal: no hay avisos de OBS; se busca un directo cada `interval`
+          start();
+        }
       }
-    }
-  </script>
+    }  </script>
 </body>
 </html>
