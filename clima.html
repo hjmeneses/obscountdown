@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clima</title>
+<!--
+  Clima para una fuente de navegador de OBS. Datos de Open-Meteo (gratis, sin llave ni registro).
+  Fondo transparente; el tamaño se adapta al de la fuente. Si la fuente es ancha (1.6:1 o más)
+  se ve como franja horizontal; si es cuadrada o vertical (por ejemplo 180x180), como tarjeta.
+
+  Parámetros en la URL (todos opcionales):
+    lat, lon     coordenadas (por defecto Pachuca de Soto, Hidalgo)
+    ciudad       nombre que se muestra ("" para ocultarlo)
+    dias         días de pronóstico, 0 a 7 (por defecto 3)
+    min          minutos entre actualizaciones (por defecto 15)
+    detalles=0   oculta sensación térmica, humedad y viento
+  Ejemplo: https://hjmeneses.github.io/obscountdown/clima.html?dias=5&ciudad=Pachuca
+-->
+<style>
+  :root {
+    --text: #ffffff;
+    --muted: rgba(255, 255, 255, .78);
+    --sun: #ffc107;
+    --moon: #bdbdbd;
+    --cloud: #ffffff;
+    --rain: #81d4fa;
+    --storm: #22baff;
+    --line: rgba(255, 255, 255, .35);
+  }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body {
+    /* La unidad base sale del tamaño de la fuente de navegador: todo lo demás va en em */
+    font-size: min(18vh, 3.1vw);
+    font-family: "Segoe UI", Arial, sans-serif;
+    color: var(--text);
+    text-shadow: 0 .04em .12em rgba(0, 0, 0, .65);
+    display: flex; align-items: center;
+  }
+  svg { filter: drop-shadow(0 .03em .08em rgba(0, 0, 0, .5)); overflow: visible; }
+
+  .wx { display: flex; align-items: center; gap: .6em; padding: 0 .4em; white-space: nowrap; }
+  .now { display: flex; align-items: center; gap: .35em; }
+  .now svg { width: 2.4em; height: 2.4em; }
+  .temp { font-size: 2.3em; font-weight: 300; line-height: 1; letter-spacing: -.02em; }
+  .info { display: grid; gap: .08em; line-height: 1.15; }
+  .city { font-size: .62em; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+  .desc { font-size: .95em; font-weight: 600; }
+  .extra { font-size: .62em; color: var(--muted); display: flex; gap: .7em; }
+
+  .days { display: flex; align-items: center; gap: .55em; padding-left: .6em; border-left: .04em solid var(--line); }
+  .day { display: grid; justify-items: center; gap: .05em; min-width: 3.4em; }
+  .day .name { font-size: .62em; font-weight: 600; text-transform: capitalize; }
+  .day svg { width: 1.45em; height: 1.45em; }
+  .day .range { font-size: .7em; }
+  .day .range b { font-weight: 600; }
+  .day .range span { color: var(--muted); }
+  .day .pop { font-size: .52em; color: var(--rain); min-height: 1.1em; }
+
+  .msg { font-size: .6em; color: var(--muted); padding: 0 .6em; }
+
+  /* Tarjeta: fuentes cuadradas o verticales (menos de 1.6 de ancho por cada 1 de alto).
+     Arriba ícono y temperatura, luego ciudad y descripción, y los días en una fila al pie. */
+  @media (max-aspect-ratio: 8/5) {
+    body { font-size: min(10vh, 8.6vw); justify-content: center; }
+    .wx { flex-direction: column; gap: .3em; padding: 0; white-space: normal; text-align: center; }
+    .now svg { width: 2em; height: 2em; }
+    .temp { font-size: 2em; }
+    .info { justify-items: center; }
+    .desc { font-size: .8em; line-height: 1.1; }
+    .city { font-size: .55em; }
+    .extra { display: none; }
+    .days { border-left: 0; border-top: .04em solid var(--line); padding: .3em 0 0; gap: .35em; }
+    .day { min-width: 3em; }
+    .day .name { font-size: .58em; }
+    .day svg { width: 1.2em; height: 1.2em; }
+    .day .range { font-size: .62em; }
+  }
+  /* Tarjeta con altura de sobra: también caben sensación, humedad y viento */
+  @media (max-aspect-ratio: 8/5) and (min-height: 260px) {
+    .extra { display: flex; font-size: .5em; flex-wrap: wrap; justify-content: center; gap: .2em .7em; }
+  }
+  .stale .temp, .stale .days { opacity: .7; }
+
+  /* Animaciones suaves de los íconos */
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes fall { from { transform: translateY(-2px); opacity: 0; } 30% { opacity: 1; } to { transform: translateY(6px); opacity: 0; } }
+  @keyframes drift { 50% { transform: translateX(1.5px); } }
+  @keyframes flash { 0%, 86%, 100% { opacity: 1; } 90% { opacity: .25; } }
+  .rays { transform-origin: 16px 16px; animation: spin 24s linear infinite; }
+  .drop { animation: fall 1.4s linear infinite; }
+  .drop:nth-child(2) { animation-delay: .45s; }
+  .drop:nth-child(3) { animation-delay: .9s; }
+  .drift { animation: drift 6s ease-in-out infinite; }
+  .bolt { animation: flash 3s infinite; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+<div id="app" class="wx"><span class="msg">Cargando clima…</span></div>
+<script>
+(() => {
+  'use strict';
+  const q = new URLSearchParams(location.search);
+  const num = (k, d) => { const v = parseFloat(q.get(k)); return Number.isFinite(v) ? v : d; };
+  const CFG = {
+    lat: num('lat', 20.1011),
+    lon: num('lon', -98.7591),
+    city: q.has('ciudad') ? q.get('ciudad') : 'Pachuca',
+    days: Math.max(0, Math.min(7, Math.round(num('dias', 3)))),
+    minutes: Math.max(5, num('min', 15)),
+    details: q.get('detalles') !== '0',
+  };
+  const KEY = 'clima:' + CFG.lat + ',' + CFG.lon;
+
+  // ---------- Íconos (SVG en una caja de 32x32) ----------
+  const sun = (s = 1, x = 0, y = 0) => `<g transform="translate(${x} ${y}) scale(${s})" fill="var(--sun)">
+      <g class="rays" stroke="var(--sun)" stroke-width="2.2" stroke-linecap="round">
+        ${[0, 45, 90, 135, 180, 225, 270, 315].map((a) => `<line x1="16" y1="3" x2="16" y2="6.5" transform="rotate(${a} 16 16)"/>`).join('')}
+      </g><circle cx="16" cy="16" r="6.5"/></g>`;
+  const moon = (s = 1, x = 0, y = 0) => `<g transform="translate(${x} ${y}) scale(${s})">
+      <path fill="var(--moon)" d="M20.5 5.5a11 11 0 1 0 6 18.6A9 9 0 0 1 20.5 5.5z"/></g>`;
+  const cloud = (fill = 'var(--cloud)', y = 0) =>
+    `<path class="drift" fill="${fill}" transform="translate(0 ${y})" d="M9 25h15.5a5.5 5.5 0 0 0 .6-11A7.5 7.5 0 0 0 10.7 12 6.5 6.5 0 0 0 9 25z"/>`;
+  const drops = (color, kind) => `<g fill="${color}" stroke="${color}" stroke-width="1.6" stroke-linecap="round">${[10, 16, 22].map((x) =>
+      kind === 'snow' ? `<circle class="drop" cx="${x}" cy="27.5" r="1.4"/>` : `<line class="drop" x1="${x}" y1="26" x2="${x - 1}" y2="29"/>`).join('')}</g>`;
+
+  function icon(kind, day) {
+    const body = (() => {
+      const orb = day ? sun(.62, -1, -2) : moon(.62, -1, -2);
+      switch (kind) {
+        case 'clear': return day ? sun() : moon();
+        case 'partly': return orb + cloud('var(--cloud)', 3);
+        case 'cloudy': return cloud('var(--cloud)', -1) ;
+        case 'fog': return `<g stroke="var(--cloud)" stroke-width="2.2" stroke-linecap="round" class="drift">
+            <line x1="5" y1="11" x2="27" y2="11"/><line x1="3" y1="16.5" x2="25" y2="16.5"/><line x1="7" y1="22" x2="29" y2="22"/></g>`;
+        case 'drizzle': return cloud('var(--cloud)', -4) + drops('var(--rain)');
+        case 'rain': return cloud('#e3eef4', -4) + drops('var(--rain)');
+        case 'snow': return cloud('var(--cloud)', -4) + drops('#ffffff', 'snow');
+        case 'storm': return cloud('#cfd8dc', -4) + `<path class="bolt" fill="var(--storm)" d="M17 20l-5 7h4l-2 5 7-8h-4l2-4z"/>`;
+        default: return cloud();
+      }
+    })();
+    return `<svg viewBox="0 0 32 32" aria-hidden="true">${body}</svg>`;
+  }
+
+  // Códigos WMO que usa Open-Meteo → [ícono, descripción]
+  function describe(code) {
+    const T = {
+      0: ['clear', 'Despejado'], 1: ['partly', 'Mayormente despejado'], 2: ['partly', 'Parcialmente nublado'],
+      3: ['cloudy', 'Nublado'], 45: ['fog', 'Niebla'], 48: ['fog', 'Niebla con escarcha'],
+      51: ['drizzle', 'Llovizna ligera'], 53: ['drizzle', 'Llovizna'], 55: ['drizzle', 'Llovizna intensa'],
+      56: ['drizzle', 'Llovizna helada'], 57: ['drizzle', 'Llovizna helada'],
+      61: ['rain', 'Lluvia ligera'], 63: ['rain', 'Lluvia'], 65: ['rain', 'Lluvia fuerte'],
+      66: ['rain', 'Lluvia helada'], 67: ['rain', 'Lluvia helada'],
+      71: ['snow', 'Nevada ligera'], 73: ['snow', 'Nevada'], 75: ['snow', 'Nevada fuerte'], 77: ['snow', 'Granizo fino'],
+      80: ['rain', 'Chubascos'], 81: ['rain', 'Chubascos'], 82: ['rain', 'Chubascos fuertes'],
+      85: ['snow', 'Chubascos de nieve'], 86: ['snow', 'Chubascos de nieve'],
+      95: ['storm', 'Tormenta'], 96: ['storm', 'Tormenta con granizo'], 99: ['storm', 'Tormenta con granizo'],
+    };
+    return T[code] || ['cloudy', '—'];
+  }
+
+  const r = (v) => Math.round(v);
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  function dayName(iso, i) {
+    if (i === 0) return 'Hoy';
+    if (i === 1) return 'Mañana';
+    const d = new Date(iso + 'T12:00:00');
+    return new Intl.DateTimeFormat('es-MX', { weekday: 'short' }).format(d).replace('.', '');
+  }
+
+  function render(data, stale) {
+    const c = data.current;
+    const [kind, text] = describe(c.weather_code);
+    const day = c.is_day === 1;
+    let html = `<div class="now">${icon(kind, day)}<div class="temp">${r(c.temperature_2m)}°</div></div>
+      <div class="info">${CFG.city ? `<div class="city">${esc(CFG.city)}</div>` : ''}<div class="desc">${text}</div>`;
+    if (CFG.details) {
+      html += `<div class="extra"><span>Sensación ${r(c.apparent_temperature)}°</span>
+        <span>Humedad ${r(c.relative_humidity_2m)}%</span><span>Viento ${r(c.wind_speed_10m)} km/h</span></div>`;
+    }
+    html += '</div>';
+    if (CFG.days > 0 && data.daily) {
+      const d = data.daily;
+      html += '<div class="days">';
+      for (let i = 0; i < Math.min(CFG.days, d.time.length); i++) {
+        const [k] = describe(d.weather_code[i]);
+        const pop = d.precipitation_probability_max ? d.precipitation_probability_max[i] : null;
+        html += `<div class="day"><div class="name">${dayName(d.time[i], i)}</div>${icon(k, true)}
+          <div class="range"><b>${r(d.temperature_2m_max[i])}°</b> <span>${r(d.temperature_2m_min[i])}°</span></div>
+          <div class="pop">${pop ? pop + '%' : ''}</div></div>`;
+      }
+      html += '</div>';
+    }
+    const app = document.getElementById('app');
+    app.innerHTML = html;
+    app.classList.toggle('stale', !!stale);
+  }
+
+  async function load() {
+    const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + CFG.lat + '&longitude=' + CFG.lon +
+      '&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max' +
+      '&timezone=auto&forecast_days=' + Math.max(1, CFG.days);
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      render(data, false);
+      try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { /* sin almacenamiento */ }
+      setTimeout(load, CFG.minutes * 60000);
+    } catch (e) {
+      // Sin internet: se queda el último dato guardado (atenuado) y se reintenta en un minuto
+      let cached = null;
+      try { cached = JSON.parse(localStorage.getItem(KEY)); } catch { cached = null; }
+      if (cached && cached.current) render(cached, true);
+      else document.getElementById('app').innerHTML = '<span class="msg">Clima no disponible</span>';
+      setTimeout(load, 60000);
+    }
+  }
+
+  load();
+})();
+</script>
+</body>
+</html>
