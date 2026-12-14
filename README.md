@@ -1,5 +1,7 @@
 # obscountdown: countdown for obs
 
+![The countdown page with ?time=04:20: the timer with the glitch effect inside animated cyan HUD rings, the date below and the scan line](images/countdown.png)
+
 How to Use the Page  
 Access the Page:  
 Open your hosted URL:  
