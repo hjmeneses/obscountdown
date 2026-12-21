@@ -365,20 +365,34 @@
     
     startCountdown(minutes, seconds);
     
+    // Un solo AudioContext para toda la cuenta: crear uno por segundo y no cerrarlo dejaba
+    // cientos abiertos en la fuente de navegador (cada uno con su hilo de audio)
+    let audioContext = null;
+
     function beep() {
-      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      if (!audioContext) {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioContext.state === 'suspended') {
+        audioContext.resume();
+      }
+      const now = audioContext.currentTime;
       const oscillator = audioContext.createOscillator();
       const gainNode = audioContext.createGain();
-      
+
       oscillator.connect(gainNode);
       gainNode.connect(audioContext.destination);
-      
+
       oscillator.type = 'sine';
       oscillator.frequency.value = 523.25;
-      gainNode.gain.setValueAtTime(0.1, audioContext.currentTime);
-      
-      oscillator.start();
-      setTimeout(() => oscillator.stop(), 100);
+      gainNode.gain.setValueAtTime(0.1, now);
+
+      oscillator.onended = () => {
+        oscillator.disconnect();
+        gainNode.disconnect();
+      };
+      oscillator.start(now);
+      oscillator.stop(now + 0.1);
     }
   </script>
 </body>
